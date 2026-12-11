@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 
-# Chroma - Minimalist terminal color palette viewer
-# Author: Ars-byte
-
 get_dims() {
     local c r
     c=$(tput cols 2>/dev/null)
