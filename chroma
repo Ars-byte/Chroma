@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+
+PALETTE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/luciole/colors.toml"
+
+get_dims() {
+    local r c
+    if read -r r c < <(stty size < /dev/tty 2>/dev/null); then
+        if [[ "$c" =~ ^[0-9]+$ && "$r" =~ ^[0-9]+$ && "$c" -gt 0 && "$r" -gt 0 ]]; then
+            echo "$c $r"
+            return
+        fi
+    fi
+    c=$(tput cols 2>/dev/null)
+    r=$(tput lines 2>/dev/null)
+    [[ "$c" =~ ^[0-9]+$ ]] || c="${COLUMNS:-80}"
+    [[ "$r" =~ ^[0-9]+$ ]] || r="${LINES:-24}"
+    [[ "$c" =~ ^[0-9]+$ ]] || c=80
+    [[ "$r" =~ ^[0-9]+$ ]] || r=24
+    echo "$c $r"
+}
+
+hex_to_fg() {
+    local hex="${1#\#}"
+    if [[ "$hex" =~ ^[0-9a-fA-F]{6}$ ]]; then
+        printf '\e[38;2;%d;%d;%dm' "0x${hex:0:2}" "0x${hex:2:2}" "0x${hex:4:2}"
+    fi
+}
+
+load_palette() {
+    local -n _mains=$1
+    local -n _shads=$2
+    _mains=('\e[31m' '\e[32m' '\e[33m' '\e[34m' '\e[35m' '\e[36m' '\e[37m')
+    _shads=('\e[91m' '\e[92m' '\e[93m' '\e[94m' '\e[95m' '\e[96m' '\e[97m')
+
+    [[ -r "$PALETTE_FILE" ]] || return 0
+
+    local in_colors=0 line key val
+    local primary="" primary_c="" secondary="" secondary_c="" tertiary="" tertiary_c=""
+    local surf_low="" surf_mid="" surf_high="" surf_highest="" hover=""
+
+    while IFS= read -r line; do
+        [[ "$line" =~ ^[[:space:]]*# ]] && continue
+        if [[ "$line" =~ ^[[:space:]]*\[([a-zA-Z0-9_.-]+)\] ]]; then
+            [[ "${BASH_REMATCH[1]}" == "colors" ]] && in_colors=1 || in_colors=0
+            continue
+        fi
+        (( in_colors )) || continue
+        if [[ "$line" =~ ^[[:space:]]*([a-zA-Z0-9_]+)[[:space:]]*=[[:space:]]*\"([^\"]+)\" ]]; then
+            key="${BASH_REMATCH[1]}"
+            val="${BASH_REMATCH[2]}"
+            case "$key" in
+                primary) primary="$val" ;;
+                primary_container) primary_c="$val" ;;
+                secondary) secondary="$val" ;;
+                secondary_container) secondary_c="$val" ;;
+                tertiary) tertiary="$val" ;;
+                tertiary_container) tertiary_c="$val" ;;
+                surface_container_low) surf_low="$val" ;;
+                surface_container) surf_mid="$val" ;;
+                surface_container_high) surf_high="$val" ;;
+                surface_container_highest) surf_highest="$val" ;;
+                hover) hover="$val" ;;
+            esac
+        fi
+    done < "$PALETTE_FILE"
+
+    local m0 m1 m2 m3 m4 m5 m6 s0 s1 s2 s3 s4 s5 s6
+    m0=$(hex_to_fg "$primary")
+    m1=$(hex_to_fg "$secondary")
+    m2=$(hex_to_fg "$tertiary")
+    m3=$(hex_to_fg "$surf_low")
+    m4=$(hex_to_fg "$surf_mid")
+    m5=$(hex_to_fg "$surf_high")
+    m6=$(hex_to_fg "$surf_highest")
+
+    s0=$(hex_to_fg "${primary_c:-$primary}")
+    s1=$(hex_to_fg "${secondary_c:-$secondary}")
+    s2=$(hex_to_fg "${tertiary_c:-$tertiary}")
+    s3=$(hex_to_fg "${surf_mid:-$surf_low}")
+    s4=$(hex_to_fg "${surf_high:-$surf_mid}")
+    s5=$(hex_to_fg "${surf_highest:-$surf_high}")
+    s6=$(hex_to_fg "${hover:-$surf_highest}")
+
+    if [[ -n "$m0" && -n "$m1" && -n "$m2" && -n "$m3" && -n "$m4" && -n "$m5" && -n "$m6" ]]; then
+        _mains=("$m0" "$m1" "$m2" "$m3" "$m4" "$m5" "$m6")
+        _shads=("${s0:-$m0}" "${s1:-$m1}" "${s2:-$m2}" "${s3:-$m3}" "${s4:-$m4}" "${s5:-$m5}" "${s6:-$m6}")
+    fi
+}
+
+cleanup() {
+    printf '\e[?25h\e[?1049l'
+    stty echo 2>/dev/null
+}
+
+draw() {
+    local cols rows
+    read -r cols rows <<< "$(get_dims)"
+
+    local -a mains shads
+    load_palette mains shads
+
+    local t=$'\e[0m'
+
+    # Pick block width (4, 3, or 2) and gap (2, 1, or 0) so 7 blocks fit without wrapping.
+    local bw=4 gap=2
+    if (( cols < 40 )); then
+        bw=4; gap=1
+    fi
+    if (( cols < 34 )); then
+        bw=3; gap=1
+    fi
+    if (( cols < 27 )); then
+        bw=2; gap=1
+    fi
+    if (( cols < 20 )); then
+        bw=2; gap=0
+    fi
+
+    local content_w=$(( 7 * bw + 6 * gap ))
+    local content_h=4
+    local margin_left=$(( (cols - content_w) / 2 ))
+    (( margin_left < 0 )) && margin_left=0
+    local margin_top=$(( (rows - content_h) / 2 ))
+    (( margin_top < 0 )) && margin_top=0
+
+    local pad="" sep="" m
+    for (( m = 0; m < margin_left; m++ )); do
+        pad+=" "
+    done
+    for (( m = 0; m < gap; m++ )); do
+        sep+=" "
+    done
+
+    local fill="" shadow_top="" shadow_bot=""
+    case $bw in
+        4) fill="███"; shadow_top="▄"; shadow_bot=" ▀▀▀" ;;
+        3) fill="██";  shadow_top="▄"; shadow_bot=" ▀▀"  ;;
+        2) fill="█";   shadow_top="▄"; shadow_bot=" ▀"   ;;
+    esac
+
+    local out=$'\e[2J\e[H'
+    local v row i line piece main_fg shad_fg
+
+    for (( v = 0; v < margin_top; v++ )); do
+        out+=$'\n'
+    done
+
+    for row in 0 1 2 3; do
+        line="$pad"
+        for i in 0 1 2 3 4 5 6; do
+            main_fg="${mains[$i]}"
+            shad_fg="${shads[$i]}"
+            if (( row == 0 )); then
+                piece="${main_fg}${fill}${shad_fg}${shadow_top}${t}"
+            elif (( row == 1 || row == 2 )); then
+                piece="${main_fg}${fill}${shad_fg}█${t}"
+            else
+                piece="${shad_fg}${shadow_bot}${t}"
+            fi
+            line+="${piece}"
+            (( i < 6 )) && line+="${sep}"
+        done
+        out+="${line}"$'\n'
+    done
+
+    printf '%b' "$out"
+}
+
+resized=0
+trap 'resized=1' WINCH
+trap cleanup EXIT INT TERM
+
+printf '\e[?1049h\e[2J\e[H\e[?25l'
+stty -echo 2>/dev/null
+
+last_mtime=""
+if [[ -e "$PALETTE_FILE" ]]; then
+    last_mtime=$(stat -c %Y "$PALETTE_FILE" 2>/dev/null)
+fi
+
+draw
+
+ticks=0
+while true; do
+    if (( resized )); then
+        resized=0
+        draw
+    fi
+    (( ticks++ ))
+    if (( ticks >= 5 )); then
+        ticks=0
+        if [[ -e "$PALETTE_FILE" ]]; then
+            cur_mtime=$(stat -c %Y "$PALETTE_FILE" 2>/dev/null)
+            if [[ "$cur_mtime" != "$last_mtime" ]]; then
+                last_mtime="$cur_mtime"
+                draw
+            fi
+        fi
+    fi
+    if IFS= read -rsn1 -t 0.1 _key < /dev/tty 2>/dev/null; then
+        break
+    fi
+done
